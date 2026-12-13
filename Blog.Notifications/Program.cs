@@ -1,14 +1,11 @@
-using System.Text;
 using Blog.Notifications.Authorization;
 using Blog.Notifications.Consumers;
 using Blog.Notifications.Hubs;
-using Blog.Notifications.Options;
 using Blog.Notifications.SignalR;
 using Blog.Notifications.Setup;
 using MassTransit;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.SignalR;
-using Microsoft.IdentityModel.Tokens;
 using Serilog;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -21,24 +18,13 @@ builder.Services.AddSerilog();
 SerilogSetup.AddSerilog(builder.Configuration.GetSection("Logs").Get<LogSetupConfig>()!);
 builder.Host.UseSerilog();
 
-var jwtSettings = new JwtSettings();
-builder.Configuration.Bind(nameof(JwtSettings), jwtSettings);
-
 var keycloak = builder.Configuration.GetSection("Keycloak").Get<KeycloakSettings>()
     ?? throw new InvalidOperationException("Missing 'Keycloak' configuration section.");
 
+// Only Keycloak tokens (learning-notes 53, K7): the old symmetric-key scheme is gone.
 builder.Services
-    .AddAuthentication(a =>
-    {
-        a.DefaultAuthenticateScheme = AuthSchemes.Bearer;
-        a.DefaultScheme = AuthSchemes.Bearer;
-        a.DefaultChallengeScheme = AuthSchemes.Bearer;
-    })
-    .AddPolicyScheme(AuthSchemes.Bearer, "Local or Keycloak, by issuer", options =>
-    {
-        options.ForwardDefaultSelector = context => AuthSchemes.Select(context, keycloak.Authority);
-    })
-    .AddJwtBearer(AuthSchemes.Keycloak, jwt =>
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(jwt =>
     {
         jwt.Authority = keycloak.Authority;
         // Only tokens issued for this service (aud=blog-notifications), not every blog-api token.
@@ -49,30 +35,11 @@ builder.Services
         }
         jwt.RequireHttpsMetadata = keycloak.RequireHttpsMetadata;
         jwt.MapInboundClaims = false;
-        jwt.Events = new JwtBearerEvents { OnMessageReceived = AuthSchemes.ReadQueryToken };
-    })
-    .AddJwtBearer(AuthSchemes.Local, jwt =>
-    {
-        jwt.SaveToken = true;
-        jwt.TokenValidationParameters = new TokenValidationParameters
-        {
-            ValidateIssuerSigningKey = true,
-            IssuerSigningKey = new SymmetricSecurityKey(Encoding.ASCII.GetBytes(jwtSettings.SigningKey
-                ?? throw new InvalidOperationException())),
-            ValidateIssuer = true,
-            ValidIssuer = jwtSettings.Issuer,
-            ValidateAudience = true,
-            ValidAudiences = jwtSettings.Audiences,
-            RequireExpirationTime = false,
-            ValidateLifetime = true
-        };
-        jwt.Audience = jwtSettings.Audiences?[0];
-        jwt.ClaimsIssuer = jwtSettings.Issuer;
-        jwt.Events = new JwtBearerEvents { OnMessageReceived = AuthSchemes.ReadQueryToken };
+        jwt.Events = new JwtBearerEvents { OnMessageReceived = HubTokens.ReadQueryToken };
     });
 
 builder.Services.AddSignalR();
-builder.Services.AddSingleton<IUserIdProvider, UserProfileIdUserIdProvider>();
+builder.Services.AddSingleton<IUserIdProvider, SubjectUserIdProvider>();
 
 builder.Services.AddCors(options =>
 {
