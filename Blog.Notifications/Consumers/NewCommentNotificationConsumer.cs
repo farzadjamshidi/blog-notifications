@@ -20,8 +20,12 @@ public class NewCommentNotificationConsumer(
             message.PostId,
             message.CommentText);
 
+        // Old-token connections are keyed by UserProfileId, Keycloak ones by sub (K5); send to both.
+        var userIds = new List<string> { message.RecipientUserProfileId.ToString() };
+        if (!string.IsNullOrEmpty(message.RecipientSubject)) userIds.Add(message.RecipientSubject);
+
         return hubContext.Clients
-            .User(message.RecipientUserProfileId.ToString())
+            .Users(userIds)
             .NewComment(message.PostId, message.CommentText);
     }
 }

@@ -1,4 +1,5 @@
 using System.Text;
+using Blog.Notifications.Authorization;
 using Blog.Notifications.Consumers;
 using Blog.Notifications.Hubs;
 using Blog.Notifications.Options;
@@ -23,14 +24,34 @@ builder.Host.UseSerilog();
 var jwtSettings = new JwtSettings();
 builder.Configuration.Bind(nameof(JwtSettings), jwtSettings);
 
+var keycloak = builder.Configuration.GetSection("Keycloak").Get<KeycloakSettings>()
+    ?? throw new InvalidOperationException("Missing 'Keycloak' configuration section.");
+
 builder.Services
     .AddAuthentication(a =>
     {
-        a.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
-        a.DefaultScheme = JwtBearerDefaults.AuthenticationScheme;
-        a.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
+        a.DefaultAuthenticateScheme = AuthSchemes.Bearer;
+        a.DefaultScheme = AuthSchemes.Bearer;
+        a.DefaultChallengeScheme = AuthSchemes.Bearer;
     })
-    .AddJwtBearer(jwt =>
+    .AddPolicyScheme(AuthSchemes.Bearer, "Local or Keycloak, by issuer", options =>
+    {
+        options.ForwardDefaultSelector = context => AuthSchemes.Select(context, keycloak.Authority);
+    })
+    .AddJwtBearer(AuthSchemes.Keycloak, jwt =>
+    {
+        jwt.Authority = keycloak.Authority;
+        // Only tokens issued for this service (aud=blog-notifications), not every blog-api token.
+        jwt.Audience = keycloak.Audience;
+        if (!string.IsNullOrEmpty(keycloak.MetadataAddress))
+        {
+            jwt.MetadataAddress = keycloak.MetadataAddress;
+        }
+        jwt.RequireHttpsMetadata = keycloak.RequireHttpsMetadata;
+        jwt.MapInboundClaims = false;
+        jwt.Events = new JwtBearerEvents { OnMessageReceived = AuthSchemes.ReadQueryToken };
+    })
+    .AddJwtBearer(AuthSchemes.Local, jwt =>
     {
         jwt.SaveToken = true;
         jwt.TokenValidationParameters = new TokenValidationParameters
@@ -47,23 +68,7 @@ builder.Services
         };
         jwt.Audience = jwtSettings.Audiences?[0];
         jwt.ClaimsIssuer = jwtSettings.Issuer;
-        jwt.Events = new JwtBearerEvents
-        {
-            // Same reasoning as Blog.API's IdentityRegistrar — browsers
-            // can't set an Authorization header on a WebSocket handshake,
-            // so the SignalR client sends the token as an access_token
-            // query parameter instead, only for the hub's own path.
-            OnMessageReceived = context =>
-            {
-                var accessToken = context.Request.Query["access_token"];
-                if (!string.IsNullOrEmpty(accessToken) &&
-                    context.HttpContext.Request.Path.StartsWithSegments("/notification"))
-                {
-                    context.Token = accessToken;
-                }
-                return Task.CompletedTask;
-            }
-        };
+        jwt.Events = new JwtBearerEvents { OnMessageReceived = AuthSchemes.ReadQueryToken };
     });
 
 builder.Services.AddSignalR();
