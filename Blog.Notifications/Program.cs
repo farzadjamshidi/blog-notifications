@@ -142,6 +142,7 @@ var app = builder.Build();
 app.UseCors();
 app.UseAuthentication();
 app.UseAuthorization();
-app.MapHub<MessageHub>("/notification");
+// Close a connection when its token expires; the client reconnects with a fresh one (K6).
+app.MapHub<MessageHub>("/notification", options => options.CloseOnAuthenticationExpiration = true);
 
 app.Run();
