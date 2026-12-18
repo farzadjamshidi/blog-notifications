@@ -1,13 +1,11 @@
-using System.Text;
+using Blog.Notifications.Authorization;
 using Blog.Notifications.Consumers;
 using Blog.Notifications.Hubs;
-using Blog.Notifications.Options;
 using Blog.Notifications.SignalR;
 using Blog.Notifications.Setup;
 using MassTransit;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.SignalR;
-using Microsoft.IdentityModel.Tokens;
 using Serilog;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -20,54 +18,28 @@ builder.Services.AddSerilog();
 SerilogSetup.AddSerilog(builder.Configuration.GetSection("Logs").Get<LogSetupConfig>()!);
 builder.Host.UseSerilog();
 
-var jwtSettings = new JwtSettings();
-builder.Configuration.Bind(nameof(JwtSettings), jwtSettings);
+var keycloak = builder.Configuration.GetSection("Keycloak").Get<KeycloakSettings>()
+    ?? throw new InvalidOperationException("Missing 'Keycloak' configuration section.");
 
+// Only Keycloak tokens (learning-notes 53, K7): the old symmetric-key scheme is gone.
 builder.Services
-    .AddAuthentication(a =>
-    {
-        a.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
-        a.DefaultScheme = JwtBearerDefaults.AuthenticationScheme;
-        a.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
-    })
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(jwt =>
     {
-        jwt.SaveToken = true;
-        jwt.TokenValidationParameters = new TokenValidationParameters
+        jwt.Authority = keycloak.Authority;
+        // Only tokens issued for this service (aud=blog-notifications), not every blog-api token.
+        jwt.Audience = keycloak.Audience;
+        if (!string.IsNullOrEmpty(keycloak.MetadataAddress))
         {
-            ValidateIssuerSigningKey = true,
-            IssuerSigningKey = new SymmetricSecurityKey(Encoding.ASCII.GetBytes(jwtSettings.SigningKey
-                ?? throw new InvalidOperationException())),
-            ValidateIssuer = true,
-            ValidIssuer = jwtSettings.Issuer,
-            ValidateAudience = true,
-            ValidAudiences = jwtSettings.Audiences,
-            RequireExpirationTime = false,
-            ValidateLifetime = true
-        };
-        jwt.Audience = jwtSettings.Audiences?[0];
-        jwt.ClaimsIssuer = jwtSettings.Issuer;
-        jwt.Events = new JwtBearerEvents
-        {
-            // Same reasoning as Blog.API's IdentityRegistrar — browsers
-            // can't set an Authorization header on a WebSocket handshake,
-            // so the SignalR client sends the token as an access_token
-            // query parameter instead, only for the hub's own path.
-            OnMessageReceived = context =>
-            {
-                var accessToken = context.Request.Query["access_token"];
-                if (!string.IsNullOrEmpty(accessToken) &&
-                    context.HttpContext.Request.Path.StartsWithSegments("/notification"))
-                {
-                    context.Token = accessToken;
-                }
-                return Task.CompletedTask;
-            }
-        };
+            jwt.MetadataAddress = keycloak.MetadataAddress;
+        }
+        jwt.RequireHttpsMetadata = keycloak.RequireHttpsMetadata;
+        jwt.MapInboundClaims = false;
+        jwt.Events = new JwtBearerEvents { OnMessageReceived = HubTokens.ReadQueryToken };
     });
 
 builder.Services.AddSignalR();
-builder.Services.AddSingleton<IUserIdProvider, UserProfileIdUserIdProvider>();
+builder.Services.AddSingleton<IUserIdProvider, SubjectUserIdProvider>();
 
 builder.Services.AddCors(options =>
 {
@@ -137,6 +109,7 @@ var app = builder.Build();
 app.UseCors();
 app.UseAuthentication();
 app.UseAuthorization();
-app.MapHub<MessageHub>("/notification");
+// Close a connection when its token expires; the client reconnects with a fresh one (K6).
+app.MapHub<MessageHub>("/notification", options => options.CloseOnAuthenticationExpiration = true);
 
 app.Run();

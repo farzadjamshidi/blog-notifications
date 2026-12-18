@@ -9,4 +9,5 @@ namespace Blog.Contracts;
 // Blog.Notifications' own root namespace) must match byte-for-byte on
 // both sides, or the publisher and consumer silently end up talking to
 // two different exchanges and no message ever arrives.
-public record NewCommentNotification(Guid RecipientUserProfileId, Guid PostId, string CommentText);
+// RecipientSubject: the recipient's Keycloak sub, null if they have no Keycloak login (added in K5; optional, so old messages still deserialize).
+public record NewCommentNotification(Guid RecipientUserProfileId, Guid PostId, string CommentText, string? RecipientSubject = null);
